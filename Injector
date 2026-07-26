@@ -1,0 +1,596 @@
+// uGV Executor + Console Logger - Browser Console Injector
+// Paste this entire block into F12 console and press Enter
+
+(function() {
+    if (window.__uGV_Executor) return;
+    window.__uGV_Executor = true;
+
+    // ─── Intercept Console ────────────────────────────────────────────────────
+    const capturedLogs = [];
+    const maxLogs = 500;
+
+    const original = {};
+    const methods = ['log','info','warn','error','debug','dir','table','group','groupEnd','groupCollapsed','trace','assert'];
+
+    methods.forEach(m => {
+        original[m] = console[m] ? console[m].bind(console) : function(){};
+    });
+
+    function serializeArgs(args) {
+        const out = [];
+        for (let i = 0; i < args.length; i++) {
+            try {
+                const a = args[i];
+                if (a === null) out.push('null');
+                else if (a === undefined) out.push('undefined');
+                else if (typeof a === 'string') out.push(a);
+                else if (typeof a === 'number' || typeof a === 'boolean') out.push(String(a));
+                else if (a instanceof Error) out.push(a.stack || a.message);
+                else if (a instanceof Promise) out.push('Promise { … }');
+                else if (a instanceof HTMLElement) out.push(a.outerHTML.slice(0, 300));
+                else if (typeof a === 'object') {
+                    try { out.push(JSON.stringify(a, null, 1).slice(0, 500)); }
+                    catch(e) { out.push(String(a)); }
+                } else out.push(String(a));
+            } catch(e) {
+                out.push('[unserializable]');
+            }
+        }
+        return out.join(' ');
+    }
+
+    function makeLogEntry(type, args) {
+        return {
+            id: Date.now() + '_' + Math.random().toString(36).slice(2,6),
+            type: type,
+            text: serializeArgs(args),
+            raw: Array.from(args),
+            time: new Date().toLocaleTimeString('en-US', { hour12: false }),
+            timestamp: Date.now()
+        };
+    }
+
+    function addLogEntry(entry) {
+        capturedLogs.push(entry);
+        if (capturedLogs.length > maxLogs) capturedLogs.shift();
+        renderLogEntry(entry);
+    }
+
+    methods.forEach(m => {
+        console[m] = function(...args) {
+            // Skip internal re-logging to avoid infinite loops
+            if (args.length === 1 && typeof args[0] === 'string' && args[0].startsWith('__uGV_INTERNAL__')) {
+                original[m].apply(console, args);
+                return;
+            }
+            const entry = makeLogEntry(m, args);
+            addLogEntry(entry);
+            original[m].apply(console, args);
+        };
+    });
+
+    // Also catch runtime errors and promise rejections
+    window.onerror = function(msg, source, lineno, colno, error) {
+        const text = error && error.stack ? error.stack : `${msg} (${source}:${lineno}:${colno})`;
+        const entry = {
+            id: Date.now() + '_err_' + Math.random().toString(36).slice(2,6),
+            type: 'uncaught_error',
+            text: text,
+            raw: [msg, source, lineno],
+            time: new Date().toLocaleTimeString('en-US', { hour12: false }),
+            timestamp: Date.now()
+        };
+        addLogEntry(entry);
+        return false;
+    };
+
+    window.addEventListener('unhandledrejection', function(e) {
+        const entry = {
+            id: Date.now() + '_rej_' + Math.random().toString(36).slice(2,6),
+            type: 'unhandled_rejection',
+            text: e.reason ? (e.reason.stack || String(e.reason)) : 'Promise rejected with undefined',
+            raw: [e.reason],
+            time: new Date().toLocaleTimeString('en-US', { hour12: false }),
+            timestamp: Date.now()
+        };
+        addLogEntry(entry);
+    });
+
+    // ─── Shared Styles ────────────────────────────────────────────────────────
+    const style = document.createElement('style');
+    style.textContent = `
+        @keyframes uGV-rainbow {
+            0%   { border-color: #ff0000; box-shadow: 0 0 8px #ff000088, inset 0 0 4px #ff000033; }
+            16%  { border-color: #ff8800; box-shadow: 0 0 8px #ff880088, inset 0 0 4px #ff880033; }
+            33%  { border-color: #ffff00; box-shadow: 0 0 8px #ffff0088, inset 0 0 4px #ffff0033; }
+            50%  { border-color: #00ff00; box-shadow: 0 0 8px #00ff0088, inset 0 0 4px #00ff0033; }
+            66%  { border-color: #0088ff; box-shadow: 0 0 8px #0088ff88, inset 0 0 4px #0088ff33; }
+            83%  { border-color: #8800ff; box-shadow: 0 0 8px #8800ff88, inset 0 0 4px #8800ff33; }
+            100% { border-color: #ff0000; box-shadow: 0 0 8px #ff000088, inset 0 0 4px #ff000033; }
+        }
+        .uGV-panel {
+            position: fixed;
+            background: #12121e;
+            border: 2px solid #ff0000;
+            border-radius: 12px;
+            box-shadow: 0 0 8px #ff000088, 0 8px 32px rgba(0,0,0,0.7);
+            z-index: 2147483647;
+            font-family: 'Consolas', 'Courier New', monospace;
+            animation: uGV-rainbow 3s linear infinite;
+            user-select: none;
+            overflow: hidden;
+            min-width: 280px;
+            min-height: 180px;
+        }
+        .uGV-panel * { box-sizing: border-box; }
+
+        .uGV-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 8px 14px;
+            background: #0e0e1a;
+            border-bottom: 1px solid #2a2a4a;
+            cursor: move;
+            flex-shrink: 0;
+        }
+        .uGV-title {
+            color: #00e5ff;
+            font-weight: 700;
+            font-size: 13px;
+            letter-spacing: 1.2px;
+            text-shadow: 0 0 6px #00e5ff66;
+        }
+        .uGV-close {
+            color: #ff4466;
+            font-size: 15px;
+            font-weight: bold;
+            cursor: pointer;
+            padding: 0 5px;
+            transition: 0.2s;
+        }
+        .uGV-close:hover {
+            color: #ff7799;
+            text-shadow: 0 0 8px #ff4466aa;
+        }
+
+        /* ─── Executor Panel ─── */
+        #uGV-Executor {
+            top: 60px;
+            left: 60px;
+            width: 400px;
+            height: 260px;
+            display: flex;
+            flex-direction: column;
+        }
+        #uGV-body {
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            flex: 1;
+        }
+        #uGV-input {
+            width: 100%;
+            flex: 1;
+            padding: 10px 12px;
+            background: #0a0a18;
+            color: #e0e0e0;
+            border: 1px solid #333355;
+            border-radius: 8px;
+            font-family: 'Consolas', 'Courier New', monospace;
+            font-size: 13px;
+            line-height: 1.5;
+            resize: none;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+        #uGV-input:focus {
+            border-color: #00e5ff;
+            box-shadow: 0 0 6px #00e5ff44;
+        }
+        #uGV-input::placeholder { color: #555577; }
+        #uGV-execute {
+            padding: 8px 20px;
+            background: linear-gradient(135deg, #00c853, #00e676);
+            color: #000;
+            font-weight: 700;
+            font-size: 13px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            letter-spacing: 1px;
+            transition: 0.2s;
+            text-transform: uppercase;
+        }
+        #uGV-execute:hover {
+            transform: scale(1.02);
+            box-shadow: 0 0 16px #00e67666;
+        }
+        #uGV-execute:active { transform: scale(0.98); }
+        #uGV-status {
+            color: #8888aa;
+            font-size: 11px;
+            text-align: center;
+            min-height: 16px;
+            transition: 0.3s;
+        }
+        #uGV-status.success { color: #00e676; }
+        #uGV-status.error   { color: #ff4466; }
+
+        /* ─── Console Panel ─── */
+        #uGV-Console {
+            top: 60px;
+            left: 500px;
+            width: 700px;
+            height: 500px;
+            display: flex;
+            flex-direction: column;
+        }
+        #uGV-console-toolbar {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 14px;
+            background: #0e0e1a;
+            border-bottom: 1px solid #2a2a4a;
+            flex-shrink: 0;
+        }
+        .uGV-console-btn {
+            background: #1e1e36;
+            color: #aaaacc;
+            border: 1px solid #333355;
+            border-radius: 5px;
+            padding: 4px 12px;
+            font-size: 11px;
+            font-family: inherit;
+            cursor: pointer;
+            transition: 0.15s;
+        }
+        .uGV-console-btn:hover {
+            background: #2a2a4a;
+            color: #ffffff;
+            border-color: #5555aa;
+        }
+        .uGV-console-btn.active {
+            background: #00c85333;
+            color: #00e676;
+            border-color: #00c853;
+        }
+        .uGV-console-clear { color: #ff6688; }
+        .uGV-console-clear:hover { border-color: #ff4466; background: #ff446622; }
+
+        .uGV-console-count {
+            color: #6666aa;
+            font-size: 11px;
+            margin-left: auto;
+        }
+
+        #uGV-console-output {
+            flex: 1;
+            overflow-y: auto;
+            padding: 8px 10px;
+            background: #08080f;
+            font-size: 12px;
+            line-height: 1.6;
+        }
+        #uGV-console-output::-webkit-scrollbar {
+            width: 6px;
+        }
+        #uGV-console-output::-webkit-scrollbar-track {
+            background: #0a0a18;
+        }
+        #uGV-console-output::-webkit-scrollbar-thumb {
+            background: #333355;
+            border-radius: 3px;
+        }
+        #uGV-console-output::-webkit-scrollbar-thumb:hover {
+            background: #5555aa;
+        }
+
+        .uGV-log-entry {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            padding: 2px 4px;
+            border-bottom: 1px solid #15152a;
+            transition: background 0.15s;
+        }
+        .uGV-log-entry:hover {
+            background: #1a1a2e;
+        }
+        .uGV-log-time {
+            color: #444466;
+            font-size: 10px;
+            white-space: nowrap;
+            min-width: 62px;
+            padding-top: 1px;
+            flex-shrink: 0;
+        }
+        .uGV-log-badge {
+            font-size: 9px;
+            font-weight: 700;
+            padding: 0 6px;
+            border-radius: 3px;
+            text-transform: uppercase;
+            white-space: nowrap;
+            flex-shrink: 0;
+            line-height: 18px;
+        }
+        .uGV-log-badge.log   { background: #00e5ff22; color: #00e5ff; }
+        .uGV-log-badge.info  { background: #4488ff22; color: #4488ff; }
+        .uGV-log-badge.warn  { background: #ffaa0022; color: #ffaa00; }
+        .uGV-log-badge.error { background: #ff446622; color: #ff4466; }
+        .uGV-log-badge.debug { background: #aa66ff22; color: #aa66ff; }
+        .uGV-log-badge.dir   { background: #66ffaa22; color: #66ffaa; }
+        .uGV-log-badge.table { background: #ff66aa22; color: #ff66aa; }
+        .uGV-log-badge.trace { background: #ffaa6622; color: #ffaa66; }
+        .uGV-log-badge.uncaught_error      { background: #ff000044; color: #ff4444; }
+        .uGV-log-badge.unhandled_rejection  { background: #ff440044; color: #ff6644; }
+        .uGV-log-badge.assert { background: #ff446622; color: #ff4466; }
+
+        .uGV-log-text {
+            color: #ccccdd;
+            flex: 1;
+            word-break: break-word;
+            overflow-wrap: break-word;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .uGV-log-text.error       { color: #ff6677; }
+        .uGV-log-text.warn        { color: #ffcc44; }
+        .uGV-log-text.debug       { color: #bb99ff; }
+        .uGV-log-text.uncaught_error     { color: #ff3333; font-weight: bold; }
+        .uGV-log-text.unhandled_rejection { color: #ff6633; }
+
+        .uGV-log-copy-btn {
+            color: #555577;
+            font-size: 10px;
+            cursor: pointer;
+            padding: 0 4px;
+            opacity: 0;
+            transition: 0.15s;
+            flex-shrink: 0;
+        }
+        .uGV-log-entry:hover .uGV-log-copy-btn {
+            opacity: 1;
+        }
+        .uGV-log-copy-btn:hover {
+            color: #ffffff;
+        }
+
+        /* filter highlight */
+        .uGV-log-hidden {
+            display: none !important;
+        }
+    `;
+    document.head.appendChild(style);
+
+    // ─── Drag Helper ──────────────────────────────────────────────────────────
+    function makeDraggable(handle, panel) {
+        let offsetX, offsetY;
+        handle.addEventListener('mousedown', (e) => {
+            if (e.target.classList.contains('uGV-close')) return;
+            e.preventDefault();
+            const rect = panel.getBoundingClientRect();
+            offsetX = e.clientX - rect.left;
+            offsetY = e.clientY - rect.top;
+            document.addEventListener('mousemove', onDrag);
+            document.addEventListener('mouseup', stopDrag);
+        });
+        function onDrag(e) {
+            panel.style.left = (e.clientX - offsetX) + 'px';
+            panel.style.top  = (e.clientY - offsetY) + 'px';
+            panel.style.right  = 'auto';
+            panel.style.bottom = 'auto';
+        }
+        function stopDrag() {
+            document.removeEventListener('mousemove', onDrag);
+            document.removeEventListener('mouseup', stopDrag);
+        }
+    }
+
+    // ─── Build Executor Panel ─────────────────────────────────────────────────
+    const executor = document.createElement('div');
+    executor.id = 'uGV-Executor';
+    executor.className = 'uGV-panel';
+    executor.innerHTML = `
+        <div class="uGV-header" id="uGV-exec-header">
+            <span class="uGV-title">uGV Executor</span>
+            <span class="uGV-close" id="uGV-exec-close">✕</span>
+        </div>
+        <div id="uGV-body">
+            <textarea id="uGV-input" spellcheck="false" placeholder="Enter JavaScript code here…"></textarea>
+            <button id="uGV-execute">Execute</button>
+            <div id="uGV-status">Ready</div>
+        </div>
+    `;
+    document.body.appendChild(executor);
+
+    const execInput = document.querySelector('#uGV-input');
+    const execBtn   = document.querySelector('#uGV-execute');
+    const execStatus = document.querySelector('#uGV-status');
+    const execClose = document.querySelector('#uGV-exec-close');
+
+    makeDraggable(document.querySelector('#uGV-exec-header'), executor);
+
+    execBtn.addEventListener('click', () => {
+        const code = execInput.value.trim();
+        if (!code) {
+            execStatus.textContent = '⚠ No code';
+            execStatus.className = 'error';
+            return;
+        }
+        try {
+            console.log(`__uGV_INTERNAL__ ⚡ uGV Exec → ${code}`);
+            const result = eval(code);
+            if (result !== undefined) {
+                console.log(`__uGV_INTERNAL__ ⇨`, result);
+            }
+            execStatus.textContent = '✓ Done';
+            execStatus.className = 'success';
+        } catch(err) {
+            console.error(`__uGV_INTERNAL__ ✗ uGV Error:`, err);
+            execStatus.textContent = `✗ ${err.message}`;
+            execStatus.className = 'error';
+        }
+    });
+
+    execInput.addEventListener('keydown', (e) => {
+        if (e.ctrlKey && e.key === 'Enter') {
+            e.preventDefault();
+            execBtn.click();
+        }
+    });
+
+    execClose.addEventListener('click', () => { executor.style.display = 'none'; });
+
+    // ─── Build Console Panel ──────────────────────────────────────────────────
+    const consolePanel = document.createElement('div');
+    consolePanel.id = 'uGV-Console';
+    consolePanel.className = 'uGV-panel';
+    consolePanel.innerHTML = `
+        <div class="uGV-header" id="uGV-console-header">
+            <span class="uGV-title">uGV Console</span>
+            <span class="uGV-close" id="uGV-console-close">✕</span>
+        </div>
+        <div id="uGV-console-toolbar">
+            <button class="uGV-console-btn uGV-console-clear" id="uGV-console-clear">✕ Clear</button>
+            <button class="uGV-console-btn" id="uGV-console-copyall">📋 Copy All</button>
+            <select id="uGV-console-filter" class="uGV-console-btn" style="background:#1e1e36;color:#aaaacc;border:1px solid #333355;border-radius:5px;padding:4px 8px;font-size:11px;font-family:inherit;cursor:pointer;outline:none;">
+                <option value="all">All</option>
+                <option value="log">log</option>
+                <option value="info">info</option>
+                <option value="warn">warn</option>
+                <option value="error">error</option>
+                <option value="debug">debug</option>
+                <option value="dir">dir</option>
+                <option value="table">table</option>
+                <option value="trace">trace</option>
+                <option value="uncaught_error">errors</option>
+                <option value="unhandled_rejection">rejections</option>
+            </select>
+            <span class="uGV-console-count" id="uGV-log-count">0 entries</span>
+        </div>
+        <div id="uGV-console-output"></div>
+    `;
+    document.body.appendChild(consolePanel);
+
+    const consoleOutput = document.querySelector('#uGV-console-output');
+    const consoleClose = document.querySelector('#uGV-console-close');
+    const clearBtn = document.querySelector('#uGV-console-clear');
+    const copyAllBtn = document.querySelector('#uGV-console-copyall');
+    const filterSelect = document.querySelector('#uGV-console-filter');
+    const logCount = document.querySelector('#uGV-log-count');
+
+    makeDraggable(document.querySelector('#uGV-console-header'), consolePanel);
+
+    consoleClose.addEventListener('click', () => { consolePanel.style.display = 'none'; });
+
+    // ─── Render Log Entry ────────────────────────────────────────────────────
+    function renderLogEntry(entry) {
+        const currentFilter = filterSelect.value;
+        const hidden = (currentFilter !== 'all' && entry.type !== currentFilter);
+
+        const div = document.createElement('div');
+        div.className = 'uGV-log-entry';
+        div.dataset.type = entry.type;
+        div.dataset.id = entry.id;
+        if (hidden) div.classList.add('uGV-log-hidden');
+
+        div.innerHTML = `
+            <span class="uGV-log-time">${entry.time}</span>
+            <span class="uGV-log-badge ${entry.type}">${entry.type.replace('_',' ')}</span>
+            <span class="uGV-log-text ${entry.type}"></span>
+            <span class="uGV-log-copy-btn" title="Copy this line">📋</span>
+        `;
+
+        const textSpan = div.querySelector('.uGV-log-text');
+        textSpan.textContent = entry.text;
+
+        // Copy single entry
+        const copyBtn = div.querySelector('.uGV-log-copy-btn');
+        copyBtn.addEventListener('click', () => {
+            navigator.clipboard.writeText(`[${entry.time}] [${entry.type}] ${entry.text}`).catch(() => {});
+        });
+
+        consoleOutput.appendChild(div);
+        consoleOutput.scrollTop = consoleOutput.scrollHeight;
+        updateCount();
+    }
+
+    function updateCount() {
+        const visible = capturedLogs.length;
+        const shown = document.querySelectorAll('.uGV-log-entry:not(.uGV-log-hidden)').length;
+        logCount.textContent = `${shown} / ${visible} entries`;
+    }
+
+    // ─── Clear ──────────────────────────────────────────────────────────────
+    clearBtn.addEventListener('click', () => {
+        capturedLogs.length = 0;
+        consoleOutput.innerHTML = '';
+        updateCount();
+    });
+
+    // ─── Copy All ───────────────────────────────────────────────────────────
+    copyAllBtn.addEventListener('click', () => {
+        let text = '';
+        capturedLogs.forEach(e => {
+            text += `[${e.time}] [${e.type}] ${e.text}\n`;
+        });
+        navigator.clipboard.writeText(text).catch(() => {});
+    });
+
+    // ─── Filter ─────────────────────────────────────────────────────────────
+    filterSelect.addEventListener('change', () => {
+        const val = filterSelect.value;
+        document.querySelectorAll('.uGV-log-entry').forEach(el => {
+            if (val === 'all') {
+                el.classList.remove('uGV-log-hidden');
+            } else {
+                el.classList.toggle('uGV-log-hidden', el.dataset.type !== val);
+            }
+        });
+        updateCount();
+    });
+
+    // ─── Insert Key Toggle (both panels) ────────────────────────────────────
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Insert') {
+            e.preventDefault();
+            const bothHidden = executor.style.display === 'none' && consolePanel.style.display === 'none';
+            executor.style.display = bothHidden ? 'block' : (executor.style.display === 'none' ? 'block' : 'none');
+            consolePanel.style.display = bothHidden ? 'block' : (consolePanel.style.display === 'none' ? 'block' : 'none');
+        }
+    });
+
+    // ─── Boot Message ───────────────────────────────────────────────────────
+    const bootMsg = [
+        '%c┌─────────────────────────────────────────────────────┐',
+        '%c│                    uGV Executor                      │',
+        '%c│               Press [Insert] to toggle               │',
+        '%c├─────────────────────────────────────────────────────┤',
+        '%c│  🖥  uGV Executor  — write code & Execute           │',
+        '%c│  📋 uGV Console    — live log of ALL console output │',
+        '%c│  🎨 RGB strobe border on both panels                │',
+        '%c│  🖱  Both panels are draggable & resizable           │',
+        '%c└─────────────────────────────────────────────────────┘',
+        '%c',
+        '%c  Logging every console.log / error / warn / info…   '
+    ].join('\n');
+    const bootStyles = [
+        'color:#00e5ff',
+        'color:#00e5ff;font-weight:bold;font-size:14px',
+        'color:#8888aa',
+        'color:#00e5ff',
+        'color:#cccccc',
+        'color:#cccccc',
+        'color:#cccccc',
+        'color:#cccccc',
+        'color:#00e5ff',
+        '',
+        'color:#66ffaa'
+    ];
+    original.log.apply(console, [bootMsg, ...bootStyles]);
+
+})();
